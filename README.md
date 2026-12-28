@@ -1,0 +1,87 @@
+# X用HW動画圧縮（XHWcomp）
+
+動画をX（旧Twitter）投稿向けに再圧縮する、Windows向けの小さなGUIツールです。
+CPUのx264ではなくGPUのハードウェアエンコーダを使うため、ビジネスノートPCでも軽く変換できます。
+
+内部では [FFmpeg](https://ffmpeg.org/) を別プロセスとして実行しています。
+
+## 特徴
+
+- ハードウェアエンコーダ対応
+  - NVIDIA NVENC（`h264_nvenc`）
+  - Intel QSV（`h264_qsv`）
+  - AMD AMF / VCN（`h264_amf`）
+  - CPU libx264（フォールバック）
+- 「自動」選択では、短いテストエンコードで実際に使えるエンコーダを判定し、NVENC > QSV > AMF > x264 の順に選びます
+- 出力は H.264 Highプロファイル / yuv420p / 30fps / AAC 128kbps ステレオ / faststart付きMP4
+- 画質は各エンコーダで crf 23 相当に統一しています
+- オプション: 音声なし、強制30fps化、回転（左90度 / 右90度 / 180度）
+- ドラッグ＆ドロップ対応、プレビュー表示、進捗バー、キャンセル、ログ表示
+- 出力ファイル名は自動で「元ファイル名-Twitter.mp4」（同名があれば「-Twitter(1).mp4」のように連番）
+
+## 動作環境
+
+- Windows 10 / 11（64bit）
+- 同梱の `ffmpeg.exe` / `ffprobe.exe`（Release zipに含まれます。アプリと同じフォルダに置いてください）
+- ハードウェアエンコードには対応GPUと最新のグラフィックスドライバが必要です
+  - NVIDIA: NVENC対応GPU
+  - Intel: QSV対応の内蔵GPU（KF型番など内蔵GPUなしのCPUでは使えません）
+  - AMD: VCN/VCE対応GPU
+  - 対応GPUがない場合は自動でlibx264（CPU）にフォールバックします
+
+## 使い方
+
+1. Releaseページからzipをダウンロードし、任意のフォルダに展開します
+2. `XHWcomp.exe` を起動します（`ffmpeg.exe` / `ffprobe.exe` と同じフォルダにあることを確認してください）
+3. 動画ファイルをドロップするか「参照」で選びます
+4. 必要に応じてオプションとエンコーダを選び、「変換開始」を押します
+5. 元ファイルと同じフォルダに「-Twitter.mp4」が出力されます
+
+## 検証状況
+
+| エンコーダ | 状況 |
+|---|---|
+| NVIDIA NVENC | 実機確認済み（RTX 5070 Ti / RTX 4090） |
+| AMD AMF (VCN) | 実機確認済み（Radeon 8065S） |
+| Intel QSV | **正常系は未確認**（検証予定。使えない環境でエラー表示になることは確認済み） |
+| libx264 | フォールバックとして実装 |
+
+QSV環境で問題が起きた場合は、ログ表示の内容とPCのCPU/GPU型番を添えてIssueで教えてください。
+
+## 注意点
+
+- 入力動画の解像度は偶数ピクセルに切り下げられます（H.264の制約のため）
+- 出力は常に30fpsです（強制30fps化オプションはフレームの間引き/複製方法に影響します）
+- 変換中は出力先に同名ファイルがあると連番で回避しますが、手動指定した出力先は上書きされます
+
+## ソースからビルドする方法
+
+必要なもの: Python 3.12、[uv](https://docs.astral.sh/uv/)
+
+```bat
+build.bat
+```
+
+`build.bat` は専用venv（`.venv-build`）を作り、PySide6-EssentialsとPyInstallerを入れて
+`dist\XHWcomp.exe` を生成します。
+
+ffmpegは別途取得します。
+
+```bat
+get-ffmpeg.bat
+```
+
+gyan.devのrelease essentialsビルドをダウンロードし、`dist\` に
+`ffmpeg.exe` / `ffprobe.exe` を配置します。
+
+## ライセンス
+
+- 本アプリ本体: MIT License（`LICENSE` を参照）
+- 同梱する `ffmpeg.exe` / `ffprobe.exe`: gyan.dev配布のrelease essentialsビルド（無改変）で、
+  GNU General Public License version 3（GPLv3）の下で配布されます。
+  詳細は同梱の `FFMPEG-NOTICE.txt`、`LICENSE-FFmpeg.txt`、`README-FFmpeg.txt` を参照してください。
+  対応ソースコードは [FFmpeg公式](https://ffmpeg.org/download.html) および
+  [ビルド元](https://github.com/GyanD/codexffmpeg) から入手できます。
+- 本アプリはffmpeg/ffprobeを別プロセスとして実行するフロントエンドであり、
+  GPLはffmpeg/ffprobe自体に適用されます。
+- GUIには [PySide6](https://doc.qt.io/qtforpython/)（LGPL）を使用しています。

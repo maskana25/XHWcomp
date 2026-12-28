@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.venv-build/
+
+# PyInstaller
+build/
+dist/
+*.spec
+
+# FFmpeg binaries and archives (distributed via GitHub Releases, not in repo)
+ffmpeg.exe
+ffprobe.exe
+ffmpeg-release-essentials.zip
+ffmpeg-extract/
+*.zip
+
+# App output / temp
+*-Twitter.mp4
+*-Twitter(*).mp4
+twitter_hw_thumb.png
+
+# OS / editor
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
