@@ -87,7 +87,6 @@ def build_command(ffmpeg, src, dst, encoder, mute=False, force30=False,
     else:
         cmd += ["-c:v", "libx264", "-preset", "medium", "-crf", "23",
                 "-profile:v", "high"]
-    cmd += ["-r", "30"]
     if mute:
         cmd += ["-an"]
     else:
