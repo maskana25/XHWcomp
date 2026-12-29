@@ -212,6 +212,10 @@ class MainWindow(QMainWindow):
         self.src = None
         self.thread = None
         self._build_ui()
+        if self.ffmpeg:
+            self.log.append(f"ffmpeg: {self.ffmpeg}")
+        if self.ffprobe:
+            self.log.append(f"ffprobe: {self.ffprobe}")
         if not self.ffmpeg:
             QMessageBox.warning(self, "ffmpegが見つかりません",
                 "ffmpeg.exe をこのアプリと同じフォルダに置くか、PATHを通してください。")
