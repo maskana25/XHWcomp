@@ -434,7 +434,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "利用不可",
                 "選択したエンコーダはこのPCでは利用できません。自動または別のエンコーダを選んでください。")
             return
-        self.log.append(f"検出結果: {enc}")
+        self.log.append(f"<b>検出結果: {enc}</b>")
         self._start_with(enc)
 
     def closeEvent(self, e):
