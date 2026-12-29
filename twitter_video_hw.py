@@ -101,7 +101,7 @@ def build_command(ffmpeg, src, dst, encoder, mute=False, force30=False,
             cmd += ["-crf", q]
         cmd += ["-profile:v", "high"]
     if limit720:
-        # 無料ユーザーの512MB制限向け: 映像約6Mbps（上限8Mbps）
+        # Xプレミアム未加入者の512MB制限向け: 映像約6Mbps（上限8Mbps）
         cmd += ["-b:v", "6M", "-maxrate", "8M", "-bufsize", "12M"]
     if mute:
         cmd += ["-an"]
@@ -251,7 +251,7 @@ class MainWindow(QMainWindow):
         col = QVBoxLayout()
         self.mute = QCheckBox("音声なしモード")
         self.force30 = QCheckBox("強制30fps化")
-        self.limit720 = QCheckBox("720p・512MB制限に収める（無料ユーザー向け）")
+        self.limit720 = QCheckBox("720p・512MB制限に収める（Xプレミアム未加入者向け）")
         col.addWidget(self.mute); col.addWidget(self.force30)
         col.addWidget(self.limit720)
         row.addLayout(col)
@@ -404,9 +404,9 @@ class MainWindow(QMainWindow):
         duration = probe_duration(self.ffprobe, self.src) if self.ffprobe else 0
         if self.limit720.isChecked() and duration > 140:
             self.log.append("警告: 140秒（2分20秒）を超えています。"
-                            "無料ユーザーは投稿できない場合があります。")
+                            "Xプレミアム未加入者は投稿できない場合があります。")
             QMessageBox.warning(self, "長さの警告",
-                "140秒（2分20秒）を超えています。無料ユーザーは投稿できない"
+                "140秒（2分20秒）を超えています。Xプレミアム未加入者は投稿できない"
                 "場合がありますが、変換は続けます。")
         cmd = build_command(self.ffmpeg, self.src, dst, enc,
                             mute=self.mute.isChecked(),
