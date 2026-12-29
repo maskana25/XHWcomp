@@ -141,11 +141,16 @@ class DetectThread(QThread):
 class ConvertThread(QThread):
     progress = Signal(int)
     log = Signal(str)
-    done = Signal(bool, str)
+    done = Signal(str, str)  # 状態: "success" / "error" / "cancelled"
 
-    def __init__(self, cmd, duration):
+    def __init__(self, cmd, duration, dst=None, src=None):
         super().__init__()
         self.cmd, self.duration, self.proc = cmd, duration, None
+        self.dst = Path(dst) if dst else None
+        self.src = Path(src) if src else None
+        # 変換前からあったファイルは、キャンセル時に消さない
+        self.dst_existed = bool(self.dst and self.dst.exists())
+        self.cancelled = False
 
     def run(self):
         self.log.emit(" ".join(f'"{c}"' if " " in c else c for c in self.cmd))
@@ -168,13 +173,32 @@ class ConvertThread(QThread):
                                                "speed=", "progress=")):
                 tail.append(line)
         rc = self.proc.wait()
-        if rc == 0:
+        if self.cancelled:
+            self._remove_partial()
+            self.done.emit("cancelled", "キャンセルしました")
+        elif rc == 0:
             self.progress.emit(100)
-            self.done.emit(True, "変換完了")
+            self.done.emit("success", "変換完了")
         else:
-            self.done.emit(False, "\n".join(tail[-15:]) or f"ffmpeg終了コード {rc}")
+            self.done.emit("error",
+                           "\n".join(tail[-15:]) or f"ffmpeg終了コード {rc}")
+
+    def _remove_partial(self):
+        # 今回の変換で生成中だった出力先だけを消す
+        if not self.dst or self.dst_existed or not self.dst.exists():
+            return
+        try:
+            if self.src and self.dst.resolve() == self.src.resolve():
+                return
+        except OSError:
+            return
+        try:
+            self.dst.unlink()
+        except OSError:
+            pass
 
     def cancel(self):
+        self.cancelled = True
         if self.proc and self.proc.poll() is None:
             self.proc.terminate()
 
@@ -390,7 +414,7 @@ class MainWindow(QMainWindow):
                             rotate=rotate,
                             quality=self.quality.value(),
                             limit720=self.limit720.isChecked())
-        self.thread = ConvertThread(cmd, duration)
+        self.thread = ConvertThread(cmd, duration, dst=dst, src=self.src)
         self.thread.progress.connect(self.progress.setValue)
         self.thread.log.connect(self.log.append)
         self.thread.done.connect(self._finished)
@@ -420,13 +444,15 @@ class MainWindow(QMainWindow):
             d.wait(11000)
         e.accept()
 
-    def _finished(self, ok, msg):
+    def _finished(self, status, msg):
         self.converting = False
         self.start_btn.setText("変換開始")
         self.start_btn.setEnabled(True)
         self.log.append(msg)
-        if ok:
+        if status == "success":
             QMessageBox.information(self, "完了", "変換が完了しました。")
+        elif status == "cancelled":
+            pass  # エラーではないのでダイアログは出さない
         else:
             QMessageBox.critical(self, "エラー", msg[-800:])
 
