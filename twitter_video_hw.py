@@ -3,15 +3,14 @@
 Intel QSV / AMD AMF(VCN) / NVIDIA NVENC / libx264 対応。
 ffmpeg.exe / ffprobe.exe を同フォルダかPATHに置いてください。
 """
-import os, re, shutil, subprocess, sys
+import shutil, subprocess, sys
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtGui import QPixmap
+from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFileDialog, QGroupBox, QHBoxLayout,
-    QLabel, QLineEdit, QMainWindow, QMessageBox, QProgressBar, QPushButton,
-    QRadioButton, QTextEdit, QVBoxLayout, QWidget,
+    QLabel, QMainWindow, QMessageBox, QProgressBar, QPushButton,
+    QRadioButton, QSpinBox, QTextEdit, QVBoxLayout, QWidget,
 )
 
 ENCODERS = [
@@ -60,7 +59,7 @@ def detect_encoder(ffmpeg):
 
 
 def build_command(ffmpeg, src, dst, encoder, mute=False, force30=False,
-                  rotate=0):
+                  rotate=0, quality=23, limit720=False):
     vf = []
     if rotate == 90:
         vf.append("transpose=1")
@@ -68,25 +67,42 @@ def build_command(ffmpeg, src, dst, encoder, mute=False, force30=False,
         vf.append("transpose=2")
     elif rotate == 180:
         vf.append("hflip,vflip")
-    vf.append("scale=trunc(iw/2)*2:trunc(ih/2)*2")
+    if limit720:
+        # 短辺を720px以下に（縦横比維持・偶数化・拡大はしない）
+        vf.append("scale=w='if(gt(iw,ih),-2,trunc(min(iw,720)/2)*2)'"
+                  ":h='if(gt(iw,ih),trunc(min(ih,720)/2)*2,-2)'")
+    else:
+        vf.append("scale=trunc(iw/2)*2:trunc(ih/2)*2")
     if force30:
         vf.append("fps=30")
     vf.append("format=yuv420p")
     cmd = [ffmpeg, "-hide_banner", "-nostdin", "-y", "-i", str(src),
            "-vf", ",".join(vf)]
 
+    q = str(int(quality))
     if encoder == "h264_nvenc":
-        cmd += ["-c:v", "h264_nvenc", "-preset", "p5", "-cq", "23",
-                "-profile:v", "high"]
+        cmd += ["-c:v", "h264_nvenc", "-preset", "p5"]
+        if not limit720:
+            cmd += ["-cq", q]
+        cmd += ["-profile:v", "high"]
     elif encoder == "h264_qsv":
-        cmd += ["-c:v", "h264_qsv", "-preset", "medium",
-                "-global_quality", "23", "-profile:v", "high"]
+        cmd += ["-c:v", "h264_qsv", "-preset", "medium"]
+        if not limit720:
+            cmd += ["-global_quality", q]
+        cmd += ["-profile:v", "high"]
     elif encoder == "h264_amf":
-        cmd += ["-c:v", "h264_amf", "-quality", "quality",
-                "-qp_i", "23", "-qp_p", "23", "-profile:v", "high"]
+        cmd += ["-c:v", "h264_amf", "-quality", "quality"]
+        if not limit720:
+            cmd += ["-qp_i", q, "-qp_p", q]
+        cmd += ["-profile:v", "high"]
     else:
-        cmd += ["-c:v", "libx264", "-preset", "medium", "-crf", "23",
-                "-profile:v", "high"]
+        cmd += ["-c:v", "libx264", "-preset", "medium"]
+        if not limit720:
+            cmd += ["-crf", q]
+        cmd += ["-profile:v", "high"]
+    if limit720:
+        # 無料ユーザーの512MB制限向け: 映像約6Mbps（上限8Mbps）
+        cmd += ["-b:v", "6M", "-maxrate", "8M", "-bufsize", "12M"]
     if mute:
         cmd += ["-an"]
     else:
@@ -178,8 +194,8 @@ class MainWindow(QMainWindow):
 
     def _build_ui(self):
         root = QWidget()
-        layout = QHBoxLayout(root)
-        left = QVBoxLayout()
+        layout = QVBoxLayout(root)
+        left = layout
 
         g = QGroupBox("元ファイル（参照をクリックするか、ここにファイルをドロップ）")
         gl = QVBoxLayout(g)
@@ -211,7 +227,9 @@ class MainWindow(QMainWindow):
         col = QVBoxLayout()
         self.mute = QCheckBox("音声なしモード")
         self.force30 = QCheckBox("強制30fps化")
+        self.limit720 = QCheckBox("720p・512MB制限に収める（無料ユーザー向け）")
         col.addWidget(self.mute); col.addWidget(self.force30)
+        col.addWidget(self.limit720)
         row.addLayout(col)
         col = QVBoxLayout()
         self.rot = {}
@@ -228,32 +246,51 @@ class MainWindow(QMainWindow):
         self.enc_combo = QComboBox()
         for val, label in ENCODERS:
             self.enc_combo.addItem(label, val)
+        self.enc_combo.setMaximumWidth(260)
         row.addWidget(self.enc_combo)
+        row.addStretch(1)
         gl.addLayout(row)
         left.addWidget(g)
 
+        # 詳細設定（標準画面には出さない）
+        self.detail_btn = QPushButton("詳細設定 ▶")
+        self.detail_btn.setCheckable(True)
+        self.detail_btn.toggled.connect(self._toggle_detail)
+        left.addWidget(self.detail_btn)
+        self.detail_box = QGroupBox("詳細設定")
+        dl = QVBoxLayout(self.detail_box)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("画質値:"))
+        self.quality = QSpinBox()
+        self.quality.setRange(10, 40)
+        self.quality.setValue(23)
+        row.addWidget(self.quality)
+        row.addStretch(1)
+        dl.addLayout(row)
+        guide = QLabel(
+            "基準は23です。値を上げるとファイルは小さくなりますが画質は下がり、"
+            "下げると画質は上がりますがファイルは大きくなります。"
+            "目安: 18=高画質・大容量、23=標準、28=軽量。"
+            "同じ数値でもエンコーダにより容量は変わります"
+            "（NVENCはx264より大きくなりがちです）。"
+            "「720p・512MB制限」ON時はビットレート制御になるため、この値は使いません。")
+        guide.setWordWrap(True)
+        dl.addWidget(guide)
+        self.detail_box.setVisible(False)
+        left.addWidget(self.detail_box)
+
         self.progress = QProgressBar()
         left.addWidget(self.progress)
-        row = QHBoxLayout()
+        self.converting = False
         self.start_btn = QPushButton("変換開始")
-        self.start_btn.clicked.connect(self.start)
-        self.cancel_btn = QPushButton("キャンセル")
-        self.cancel_btn.setEnabled(False)
-        self.cancel_btn.clicked.connect(lambda: self.thread and self.thread.cancel())
-        row.addWidget(self.start_btn); row.addWidget(self.cancel_btn)
-        left.addLayout(row)
+        self.start_btn.clicked.connect(self._on_start_btn)
+        left.addWidget(self.start_btn)
         self.log = QTextEdit()
         self.log.setReadOnly(True)
         self.log.setMaximumHeight(110)
         left.addWidget(self.log)
-        layout.addLayout(left, 3)
-
-        self.preview = QLabel("元ファイルを指定してください")
-        self.preview.setAlignment(Qt.AlignCenter)
-        self.preview.setMinimumWidth(180)
-        layout.addWidget(self.preview, 1)
         self.setCentralWidget(root)
-        self.resize(680, 560)
+        self.resize(480, 520)
 
     # ---- ファイル選択 ----
     def dragEnterEvent(self, e):
@@ -278,7 +315,6 @@ class MainWindow(QMainWindow):
         # 手動出力先は前の動画用なので、新しい元ファイルでは自動に戻す
         self.manual_dst = None
         self.dst_label.setText("自動（元ファイルのフォルダに出力します）")
-        self._thumbnail()
 
     def pick_dst(self):
         path, _ = QFileDialog.getSaveFileName(self, "出力ファイル", "", "MP4 (*.mp4)")
@@ -286,22 +322,17 @@ class MainWindow(QMainWindow):
             self.manual_dst = Path(path)
             self.dst_label.setText(str(self.manual_dst))
 
-    def _thumbnail(self):
-        if not self.ffmpeg or not self.src:
+
+    def _toggle_detail(self, on):
+        self.detail_box.setVisible(on)
+        self.detail_btn.setText("詳細設定 ▼" if on else "詳細設定 ▶")
+
+    def _on_start_btn(self):
+        if self.converting:
+            if self.thread:
+                self.thread.cancel()
             return
-        tmp = Path(os.environ.get("TEMP", "/tmp")) / "twitter_hw_thumb.png"
-        try:
-            subprocess.run([self.ffmpeg, "-hide_banner", "-nostdin",
-                            "-loglevel", "error", "-y", "-ss", "1",
-                            "-i", str(self.src), "-frames:v", "1",
-                            "-vf", "scale=180:-1", str(tmp)],
-                           capture_output=True, timeout=15,
-                           stdin=subprocess.DEVNULL,
-                           creationflags=CREATE_NO_WINDOW)
-        except Exception:
-            return
-        if tmp.exists():
-            self.preview.setPixmap(QPixmap(str(tmp)))
+        self.start()
 
     # ---- 変換 ----
     def start(self):
@@ -346,17 +377,26 @@ class MainWindow(QMainWindow):
                 dst = self.src.with_name(f"{self.src.stem}-Twitter({n}).mp4")
                 n += 1
 
+        duration = probe_duration(self.ffprobe, self.src) if self.ffprobe else 0
+        if self.limit720.isChecked() and duration > 140:
+            self.log.append("警告: 140秒（2分20秒）を超えています。"
+                            "無料ユーザーは投稿できない場合があります。")
+            QMessageBox.warning(self, "長さの警告",
+                "140秒（2分20秒）を超えています。無料ユーザーは投稿できない"
+                "場合がありますが、変換は続けます。")
         cmd = build_command(self.ffmpeg, self.src, dst, enc,
                             mute=self.mute.isChecked(),
                             force30=self.force30.isChecked(),
-                            rotate=rotate)
-        duration = probe_duration(self.ffprobe, self.src) if self.ffprobe else 0
+                            rotate=rotate,
+                            quality=self.quality.value(),
+                            limit720=self.limit720.isChecked())
         self.thread = ConvertThread(cmd, duration)
         self.thread.progress.connect(self.progress.setValue)
         self.thread.log.connect(self.log.append)
         self.thread.done.connect(self._finished)
-        self.start_btn.setEnabled(False)
-        self.cancel_btn.setEnabled(True)
+        self.converting = True
+        self.start_btn.setText("キャンセル")
+        self.start_btn.setEnabled(True)
         self.progress.setValue(0)
         self.thread.start()
 
@@ -381,8 +421,9 @@ class MainWindow(QMainWindow):
         e.accept()
 
     def _finished(self, ok, msg):
+        self.converting = False
+        self.start_btn.setText("変換開始")
         self.start_btn.setEnabled(True)
-        self.cancel_btn.setEnabled(False)
         self.log.append(msg)
         if ok:
             QMessageBox.information(self, "完了", "変換が完了しました。")
