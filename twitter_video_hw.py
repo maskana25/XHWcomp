@@ -275,6 +275,9 @@ class MainWindow(QMainWindow):
     def set_src(self, path):
         self.src = Path(path)
         self.src_label.setText(str(self.src))
+        # 手動出力先は前の動画用なので、新しい元ファイルでは自動に戻す
+        self.manual_dst = None
+        self.dst_label.setText("自動（元ファイルのフォルダに出力します）")
         self._thumbnail()
 
     def pick_dst(self):
@@ -327,6 +330,15 @@ class MainWindow(QMainWindow):
         rotate = next(v for v, rb in self.rot.items() if rb.isChecked())
         if self.manual_dst:
             dst = self.manual_dst
+            try:
+                same = dst.resolve() == self.src.resolve()
+            except OSError:
+                same = False
+            if same:
+                QMessageBox.warning(self, "出力先が元ファイルと同じです",
+                    "出力先が元ファイルと同じため、元動画を上書きしてしまいます。"
+                    "別の出力先を指定してください。")
+                return
         else:
             dst = self.src.with_name(self.src.stem + "-Twitter.mp4")
             n = 1
@@ -356,6 +368,17 @@ class MainWindow(QMainWindow):
             return
         self.log.append(f"検出結果: {enc}")
         self._start_with(enc)
+
+    def closeEvent(self, e):
+        # 変換中・検出中に閉じたら子プロセスを残さない
+        t = getattr(self, "thread", None)
+        if t is not None and t.isRunning():
+            t.cancel()
+            t.wait(5000)
+        d = getattr(self, "detect_thread", None)
+        if d is not None and d.isRunning():
+            d.wait(11000)
+        e.accept()
 
     def _finished(self, ok, msg):
         self.start_btn.setEnabled(True)
