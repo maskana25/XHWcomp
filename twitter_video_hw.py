@@ -3,7 +3,7 @@
 Intel QSV / AMD AMF(VCN) / NVIDIA NVENC / libx264 対応。
 ffmpeg.exe / ffprobe.exe を同フォルダかPATHに置いてください。
 """
-import shutil, subprocess, sys
+import html, shutil, subprocess, sys
 from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
@@ -31,7 +31,7 @@ def find_tool(name):
     return shutil.which(name)
 
 
-def encoder_works(ffmpeg, enc):
+def encoder_works(ffmpeg, enc, holder=None):
     """短いテストエンコードで実際に使えるか判定する。"""
     cmd = [ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error",
            "-f", "lavfi", "-i", "color=black:s=320x240:r=30:d=0.2",
@@ -41,6 +41,8 @@ def encoder_works(ffmpeg, enc):
                                 stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL,
                                 creationflags=CREATE_NO_WINDOW)
+        if holder is not None:
+            holder.proc = proc
         try:
             return proc.wait(timeout=10) == 0
         except subprocess.TimeoutExpired:
@@ -51,9 +53,11 @@ def encoder_works(ffmpeg, enc):
         return False
 
 
-def detect_encoder(ffmpeg):
+def detect_encoder(ffmpeg, holder=None):
     for enc in ("h264_nvenc", "h264_qsv", "h264_amf"):
-        if encoder_works(ffmpeg, enc):
+        if holder is not None and holder.cancelled:
+            break
+        if encoder_works(ffmpeg, enc, holder):
             return enc
     return "libx264"
 
@@ -130,12 +134,21 @@ class DetectThread(QThread):
     def __init__(self, ffmpeg, enc=None):
         super().__init__()
         self.ffmpeg, self.enc = ffmpeg, enc
+        self.proc = None
+        self.cancelled = False
 
     def run(self):
         if self.enc:
-            self.done.emit(self.enc if encoder_works(self.ffmpeg, self.enc) else "")
+            result = self.enc if encoder_works(self.ffmpeg, self.enc, self) else ""
         else:
-            self.done.emit(detect_encoder(self.ffmpeg))
+            result = detect_encoder(self.ffmpeg, self)
+        # 終了時のキャンセルでは、閉じた後に変換を始めないよう空を返す
+        self.done.emit("" if self.cancelled else result)
+
+    def cancel(self):
+        self.cancelled = True
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
 
 
 class ConvertThread(QThread):
@@ -153,11 +166,16 @@ class ConvertThread(QThread):
         self.cancelled = False
 
     def run(self):
+        if self.cancelled:
+            self.done.emit("cancelled", "キャンセルしました")
+            return
         self.log.emit(" ".join(f'"{c}"' if " " in c else c for c in self.cmd))
         self.proc = subprocess.Popen(
             self.cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, encoding="utf-8", errors="replace",
             creationflags=CREATE_NO_WINDOW)
+        if self.cancelled:
+            self.proc.terminate()
         tail = []
         for line in self.proc.stdout:
             line = line.strip()
@@ -211,11 +229,12 @@ class MainWindow(QMainWindow):
         self.ffmpeg, self.ffprobe = find_tool("ffmpeg"), find_tool("ffprobe")
         self.src = None
         self.thread = None
+        self.closing = False
         self._build_ui()
         if self.ffmpeg:
-            self.log.append(f"ffmpeg: {self.ffmpeg}")
+            self._log(f"ffmpeg: {self.ffmpeg}")
         if self.ffprobe:
-            self.log.append(f"ffprobe: {self.ffprobe}")
+            self._log(f"ffprobe: {self.ffprobe}")
         if not self.ffmpeg:
             QMessageBox.warning(self, "ffmpegが見つかりません",
                 "ffmpeg.exe をこのアプリと同じフォルダに置くか、PATHを通してください。")
@@ -320,6 +339,10 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(root)
         self.resize(480, 520)
 
+    def _log(self, text):
+        # 太字の検出結果以外は、ファイル名等をHTMLとして解釈させない
+        self.log.append(html.escape(str(text)))
+
     # ---- ファイル選択 ----
     def dragEnterEvent(self, e):
         if e.mimeData().hasUrls():
@@ -373,13 +396,13 @@ class MainWindow(QMainWindow):
             return
         enc = self.enc_combo.currentData()
         if enc == "auto":
-            self.log.append("エンコーダを検出中…")
+            self._log("エンコーダを検出中…")
             self.start_btn.setEnabled(False)
             self.detect_thread = DetectThread(self.ffmpeg)
             self.detect_thread.done.connect(self._detected)
             self.detect_thread.start()
             return
-        self.log.append(f"{enc} を確認中…")
+        self._log(f"{enc} を確認中…")
         self.start_btn.setEnabled(False)
         self.detect_thread = DetectThread(self.ffmpeg, enc)
         self.detect_thread.done.connect(self._detected)
@@ -407,7 +430,7 @@ class MainWindow(QMainWindow):
 
         duration = probe_duration(self.ffprobe, self.src) if self.ffprobe else 0
         if self.limit720.isChecked() and duration > 140:
-            self.log.append("警告: 140秒（2分20秒）を超えています。"
+            self._log("警告: 140秒（2分20秒）を超えています。"
                             "Xプレミアム未加入者は投稿できない場合があります。")
             QMessageBox.warning(self, "長さの警告",
                 "140秒（2分20秒）を超えています。Xプレミアム未加入者は投稿できない"
@@ -420,7 +443,7 @@ class MainWindow(QMainWindow):
                             limit720=self.limit720.isChecked())
         self.thread = ConvertThread(cmd, duration, dst=dst, src=self.src)
         self.thread.progress.connect(self.progress.setValue)
-        self.thread.log.connect(self.log.append)
+        self.thread.log.connect(self._log)
         self.thread.done.connect(self._finished)
         self.converting = True
         self.start_btn.setText("キャンセル")
@@ -429,6 +452,8 @@ class MainWindow(QMainWindow):
         self.thread.start()
 
     def _detected(self, enc):
+        if self.closing:
+            return
         self.start_btn.setEnabled(True)
         if not enc:
             QMessageBox.warning(self, "利用不可",
@@ -438,6 +463,7 @@ class MainWindow(QMainWindow):
         self._start_with(enc)
 
     def closeEvent(self, e):
+        self.closing = True
         # 変換中・検出中に閉じたら子プロセスを残さない
         t = getattr(self, "thread", None)
         if t is not None and t.isRunning():
@@ -445,14 +471,15 @@ class MainWindow(QMainWindow):
             t.wait(5000)
         d = getattr(self, "detect_thread", None)
         if d is not None and d.isRunning():
-            d.wait(11000)
+            d.cancel()
+            d.wait(5000)
         e.accept()
 
     def _finished(self, status, msg):
         self.converting = False
         self.start_btn.setText("変換開始")
         self.start_btn.setEnabled(True)
-        self.log.append(msg)
+        self._log(msg)
         if status == "success":
             QMessageBox.information(self, "完了", "変換が完了しました。")
         elif status == "cancelled":
